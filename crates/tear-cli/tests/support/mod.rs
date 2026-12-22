@@ -410,3 +410,37 @@ pub fn assert_valid_ts(code: &str) {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// Restores and builds a .NET project where it stands. False, with the reason printed, when this
+/// machine can't: .NET is missing or its packages can't be fetched. A failed build panics.
+pub fn dotnet_ready(project: &Path) -> bool {
+    if std::env::var("TEAR_SKIP_DOTNET_HOST").is_ok_and(|v| !v.is_empty() && v != "0") {
+        eprintln!("skipping the .NET tests: TEAR_SKIP_DOTNET_HOST is set");
+        return false;
+    }
+    let dotnet = |args: &[&str]| {
+        Command::new("dotnet")
+            .args(args)
+            .current_dir(project)
+            .env("DOTNET_NOLOGO", "1")
+            .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+            .output()
+    };
+    let restored = match dotnet(&["restore"]) {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("skipping the .NET tests: can't run dotnet: {e}");
+            return false;
+        }
+    };
+    if !restored.status.success() {
+        eprintln!(
+            "skipping the .NET tests: dotnet restore failed: {}",
+            said(&restored)
+        );
+        return false;
+    }
+    let built = dotnet(&["build", "--no-restore"]).expect("run dotnet build");
+    assert!(built.status.success(), "{}", said(&built));
+    true
+}
