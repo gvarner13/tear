@@ -51,7 +51,6 @@ public static class TearHost
             }
             catch (ProtocolException error)
             {
-                Console.Error.WriteLine("tear host: " + error.Message);
                 done.SetException(new IOException("the host protocol ended with an error: " + error.Message, error));
             }
             catch (Exception error)

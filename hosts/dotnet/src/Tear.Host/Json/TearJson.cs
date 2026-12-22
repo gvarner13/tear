@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Tear.Host;
@@ -17,7 +18,11 @@ public static class TearJson
     /// How app and test values become JSON: ASP.NET Core's web defaults (camelCase names,
     /// case-insensitive reads). Replace it before serving when the app uses other conventions.
     /// </summary>
-    public static JsonSerializerOptions Options { get; set; } = new(JsonSerializerDefaults.Web);
+    public static JsonSerializerOptions Options { get; set; } = new(JsonSerializerDefaults.Web)
+    {
+        // Frames and requests aren't HTML, and escaped text is hard to read in a report.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
 
     internal static JsonElement Null { get; } = Parse("null");
 

@@ -83,7 +83,7 @@ internal sealed class Trial<TState> : Trial
                 _apps.Add((host.Name, Wait(host.OpenAsync(Context))));
             }
 
-            ControlledTasks.LearnBusyThreads();
+            PoolProbe.LearnBusyThreads();
             SettleHosts();
             Observe();
             RunCheck(0);

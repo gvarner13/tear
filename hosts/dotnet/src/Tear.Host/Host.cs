@@ -87,7 +87,17 @@ public sealed class HostContext
     public ControlledTasks Tasks { get; }
 
     /// <summary>tear keeps one directory for a whole run, so each trial clears up its own.</summary>
-    internal void DeleteData() => Directory.Delete(DataDirectory, recursive: true);
+    internal void DeleteData()
+    {
+        try
+        {
+            Directory.Delete(DataDirectory, recursive: true);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // tear removes the whole run's directory when it's done, which can come first.
+        }
+    }
 }
 
 /// <summary>A host a test names, and how to open it for a trial.</summary>

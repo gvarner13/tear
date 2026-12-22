@@ -27,13 +27,19 @@ public sealed record QuietOptions
 /// </summary>
 /// <remarks>
 /// Code that leaves its scheduler (<c>ConfigureAwait(false)</c>, <c>Task.Run</c>) runs on the
-/// thread pool. It isn't explored, but it's finished before the next choice, so it never runs
-/// beside another flow's step.
+/// thread pool. It isn't explored, but it's kept apart from the flows: a step takes the pool's only
+/// worker, and what it starts runs after it, one item at a time, before the next choice. Otherwise an
+/// <c>await</c> would sometimes find its task done already and go on without coming back here.
 /// </remarks>
 public sealed class ControlledTasks
 {
+    /// <summary>A step's thread also stops for a moment for the JIT, which isn't a wait of the app's.</summary>
+    private const int BlockedLooks = 3;
+
+    private const string NeverRests = "the app never comes to rest. Something in it keeps running: a loop, a blocking call in Task.Run, "
+        + "or a poll on the real clock (use the injected TimeProvider)";
+
     private readonly List<Flow> _flows = [];
-    private readonly Stack<Runner> _idleRunners = new();
     private readonly VirtualTimeProvider _clock;
     private readonly QuietOptions _options;
     private long _movedAt = Stopwatch.GetTimestamp();
@@ -48,7 +54,6 @@ public sealed class ControlledTasks
     {
         _clock = clock;
         _options = options;
-        LearnBusyThreads();
     }
 
     /// <summary>
@@ -108,6 +113,22 @@ public sealed class ControlledTasks
             }
         }
 
+        WaitForPool(elapsed);
+        PoolProbe.Narrow();
+        try
+        {
+            RunFlows(elapsed, last);
+        }
+        finally
+        {
+            PoolProbe.Widen();
+        }
+
+        _quietActivity = PoolProbe.Activity;
+    }
+
+    private void RunFlows(Stopwatch elapsed, bool last)
+    {
         while (true)
         {
             WaitForPool(elapsed);
@@ -126,11 +147,9 @@ public sealed class ControlledTasks
             }
             else if (!FireNext(_clock.NowNs))
             {
-                break;
+                return;
             }
         }
-
-        _quietActivity = PoolProbe.Activity;
     }
 
     /// <summary>Fires the next timer due by <paramref name="limitNs"/>; false when there's none.</summary>
@@ -145,12 +164,6 @@ public sealed class ControlledTasks
         _movedAt = Stopwatch.GetTimestamp();
         return true;
     }
-
-    /// <summary>
-    /// Learns how many pool threads the app holds for good, such as a blocking consumer started
-    /// with Task.Run. Called while the app is at rest.
-    /// </summary>
-    internal static void LearnBusyThreads() => PoolProbe.Calibrate();
 
     /// <summary>
     /// Waits for the flows to end and the pool to empty, up to a limit, so what a closed trial left
@@ -184,24 +197,20 @@ public sealed class ControlledTasks
         {
             flow.Tasks.Release();
         }
-
-        while (_idleRunners.TryPop(out var runner))
-        {
-            runner.Stop();
-        }
     }
 
     private void WaitForPool(Stopwatch elapsed)
     {
         var spin = new SpinWait();
+        PoolProbe.StartWaiting();
         while (!PoolProbe.IsIdle())
         {
-            GiveUpAfter(elapsed, () => "the app is still working on the thread pool. "
-                + "Something in it never finishes: a loop, a blocking call in Task.Run, or a poll on the real clock (use the injected TimeProvider)");
+            GiveUpAfter(elapsed, () => NeverRests);
+            PoolProbe.GrowIfStuck();
             spin.SpinOnce();
         }
 
-        GiveUpAfter(elapsed, () => "the app kept working without coming to rest: a loop of awaits, or a poll on the real clock (use the injected TimeProvider)");
+        GiveUpAfter(elapsed, () => NeverRests);
     }
 
     /// <summary>
@@ -250,25 +259,47 @@ public sealed class ControlledTasks
             return;
         }
 
-        var runner = _idleRunners.TryPop(out var idle) ? idle : new Runner();
-        runner.Run(() => flow.Tasks.Run(task));
+        var step = new Step(() => flow.Tasks.Run(task));
+        PoolProbe.Run(step);
         var elapsed = Stopwatch.StartNew();
-        while (!runner.Wait(TimeSpan.FromMilliseconds(2)))
+        var blocked = 0;
+        var lent = false;
+        try
         {
-            // Sync over async: the step blocks its thread on later work of its own flow. A real
-            // server would run that on another thread, so this does too. No other flow runs.
-            if (runner.IsBlocked && flow.HasWork && PoolProbe.IsIdle())
+            while (!step.Wait(TimeSpan.FromMilliseconds(2)))
             {
-                Execute(flow);
-                continue;
+                blocked = step.IsBlocked ? blocked + 1 : 0;
+                if (blocked >= BlockedLooks)
+                {
+                    // Sync over async: the step waits for work that needs the pool, or for later work
+                    // of its own flow. A real server would run that on another thread, so this does
+                    // too. No other flow runs.
+                    if (!lent)
+                    {
+                        lent = true;
+                        PoolProbe.Lend();
+                    }
+
+                    PoolProbe.GrowIfStuck();
+                    if (flow.HasWork && PoolProbe.IsIdle())
+                    {
+                        Execute(flow);
+                        continue;
+                    }
+                }
+
+                GiveUpAfter(elapsed, () => $"{flow.Identity.Label} blocked its thread for {_options.StallTimeout.TotalSeconds:0.#} s. "
+                    + "A synchronous wait (.Result, .Wait(), a lock or a sync HTTP call) on another request, a stand-in service or time "
+                    + "can't finish while tear holds the app still; await it instead");
             }
-
-            GiveUpAfter(elapsed, () => $"{flow.Identity.Label} blocked its thread for {_options.StallTimeout.TotalSeconds:0.#} s. "
-                + "A synchronous wait (.Result, .Wait(), a lock or a sync HTTP call) on another request, a stand-in service or time "
-                + "can't finish while tear holds the app still; await it instead");
         }
-
-        _idleRunners.Push(runner);
+        finally
+        {
+            if (lent)
+            {
+                PoolProbe.TakeBack();
+            }
+        }
     }
 
     private void GiveUpAfter(Stopwatch elapsed, Func<string> why)
@@ -346,64 +377,114 @@ public sealed class ControlledTasks
         private void RunOnPool(Task task) => ThreadPool.UnsafeQueueUserWorkItem(_ => TryExecuteTask(task), null);
     }
 
-    /// <summary>
-    /// A thread that runs one step at a time. It isn't a pool thread, so a step in progress never
-    /// makes the pool look busy.
-    /// </summary>
-    private sealed class Runner
+}
+
+/// <summary>One continuation of a flow, on the pool's worker.</summary>
+internal sealed class Step(Action work) : IThreadPoolWorkItem
+{
+    private readonly ManualResetEventSlim _done = new(false);
+    private volatile Thread? _thread;
+
+    public bool IsBlocked => _thread?.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin) ?? false;
+
+    public bool Wait(TimeSpan timeout) => _done.Wait(timeout);
+
+    public void Execute()
     {
-        private readonly SemaphoreSlim _start = new(0);
-        private readonly ManualResetEventSlim _done = new(false);
-        private readonly Thread _thread;
-        private Action? _work;
-
-        public Runner()
+        _thread = Thread.CurrentThread;
+        try
         {
-            _thread = new Thread(Loop) { IsBackground = true, Name = "tear flow step" };
-            _thread.Start();
+            work();
         }
-
-        public bool IsBlocked => _thread.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin);
-
-        public void Run(Action work)
+        finally
         {
-            _done.Reset();
-            _work = work;
-            _start.Release();
-        }
-
-        public bool Wait(TimeSpan timeout) => _done.Wait(timeout);
-
-        public void Stop()
-        {
-            _work = null;
-            _start.Release();
-        }
-
-        private void Loop()
-        {
-            while (true)
-            {
-                _start.Wait();
-                if (_work is not { } work)
-                {
-                    return;
-                }
-
-                work();
-                _done.Set();
-            }
+            _done.Set();
         }
     }
 }
 
-/// <summary>Whether the process's thread pool has anything to do.</summary>
+/// <summary>
+/// Watches the process's thread pool, and keeps it to one item at a time while flows run. All of it is called from
+/// the serve thread.
+/// </summary>
 internal static class PoolProbe
 {
-    private static int _alwaysBusy;
+    private static readonly TimeSpan LearnWindow = TimeSpan.FromMilliseconds(333);
+    private static readonly TimeSpan UnlearnWindow = TimeSpan.FromMilliseconds(50);
 
-    /// <summary>A counter that moves whenever the pool finishes a work item.</summary>
-    public static long Activity => ThreadPool.CompletedWorkItemCount;
+    private static readonly TimeSpan StuckWindow = TimeSpan.FromMilliseconds(30);
+    private static readonly (int Min, int Max) Wide = Limits();
+
+    private static int _alwaysBusy;
+    private static long? _belowSince;
+    private static long _steps;
+    private static int _workers;
+    private static int _lent;
+    private static (long Activity, long Since) _progress;
+
+    /// <summary>A counter that moves whenever the pool finishes a work item of the app's.</summary>
+    public static long Activity => ThreadPool.CompletedWorkItemCount - _steps;
+
+    /// <summary>
+    /// Leaves the pool one worker besides the threads the app holds for good, so its items run one
+    /// at a time, in the order they were queued.
+    /// </summary>
+    public static void Narrow() => SetWorkers(1 + _alwaysBusy + _lent);
+
+    /// <summary>Gives the pool its own limits back.</summary>
+    public static void Widen()
+    {
+        ThreadPool.GetMaxThreads(out _, out var ports);
+        ThreadPool.SetMaxThreads(Wide.Max, ports);
+        ThreadPool.GetMinThreads(out _, out ports);
+        ThreadPool.SetMinThreads(Wide.Min, ports);
+    }
+
+    /// <summary>Starts the time that <see cref="GrowIfStuck"/> measures.</summary>
+    public static void StartWaiting() => _progress = (Activity, Stopwatch.GetTimestamp());
+
+    /// <summary>
+    /// Adds a worker when the pool has work and hasn't finished any of it for a while: what's
+    /// running may be blocked on what's queued.
+    /// </summary>
+    public static void GrowIfStuck()
+    {
+        if (Activity != _progress.Activity || ThreadPool.PendingWorkItemCount == 0)
+        {
+            StartWaiting();
+        }
+        else if (Stopwatch.GetElapsedTime(_progress.Since) > StuckWindow)
+        {
+            SetWorkers(_workers + 1);
+            StartWaiting();
+        }
+    }
+
+    /// <summary>
+    /// Runs a step on the narrowed pool's worker, so what's queued meanwhile waits for it. Only
+    /// while the pool is idle.
+    /// </summary>
+    public static void Run(Step step)
+    {
+        if (_workers != 1 + _alwaysBusy + _lent)
+        {
+            Narrow();
+        }
+
+        _steps++;
+        ThreadPool.UnsafeQueueUserWorkItem(step, preferLocal: false);
+    }
+
+    /// <summary>Gives the pool another worker in place of one that a step has blocked.</summary>
+    public static void Lend()
+    {
+        _lent++;
+        Narrow();
+        StartWaiting();
+    }
+
+    /// <summary>The blocked step is over, or given up on.</summary>
+    public static void TakeBack() => _lent--;
 
     /// <summary>
     /// No item is queued or running. The counters aren't read together, so an item can move from
@@ -423,39 +504,77 @@ internal static class PoolProbe
             return false;
         }
 
-        if (busy < _alwaysBusy)
-        {
-            _alwaysBusy = busy;
-        }
-
-        return busy <= _alwaysBusy;
+        Unlearn(busy - _lent);
+        return busy <= _alwaysBusy + _lent;
     }
 
     /// <summary>
-    /// Learns how many pool threads the app holds for good, such as a blocking consumer started
-    /// with Task.Run. Called while the app is at rest: a thread that's busy through a third of a
-    /// second in which the pool finishes nothing is one of those.
+    /// Learns how many pool threads the process holds for good, such as a blocking consumer started
+    /// with Task.Run. Called while the app is at rest: threads that stay busy through the whole
+    /// window are those. A pool that's idle at any look has none, and costs no waiting.
     /// </summary>
-    public static void Calibrate()
+    public static void LearnBusyThreads()
     {
+        _alwaysBusy = 0;
+        _belowSince = null;
+        var least = int.MaxValue;
         var spin = new SpinWait();
-        var still = Stopwatch.StartNew();
-        var last = (Activity, Busy());
+        var elapsed = Stopwatch.StartNew();
         while (!IsIdle())
         {
-            var now = (Activity, Busy());
-            if (now != last || ThreadPool.PendingWorkItemCount != 0)
+            least = Math.Min(least, Busy());
+            if (elapsed.Elapsed > LearnWindow)
             {
-                last = now;
-                still.Restart();
-            }
-            else if (still.ElapsedMilliseconds > 333)
-            {
-                _alwaysBusy = now.Item2;
+                _alwaysBusy = least;
                 return;
             }
 
             spin.SpinOnce();
+        }
+    }
+
+    /// <summary>
+    /// Forgets a thread that turned out to be only slow, so its successor's work counts again. A
+    /// loop that hops between threads drops out for an instant, which isn't enough.
+    /// </summary>
+    private static void Unlearn(int busy)
+    {
+        if (busy >= _alwaysBusy)
+        {
+            _belowSince = null;
+        }
+        else if (_belowSince is not { } since)
+        {
+            _belowSince = Stopwatch.GetTimestamp();
+        }
+        else if (Stopwatch.GetElapsedTime(since) > UnlearnWindow)
+        {
+            _alwaysBusy = busy;
+            _belowSince = null;
+        }
+    }
+
+    private static (int, int) Limits()
+    {
+        ThreadPool.GetMinThreads(out var min, out _);
+        ThreadPool.GetMaxThreads(out var max, out _);
+        return (min, max);
+    }
+
+    private static void SetWorkers(int workers)
+    {
+        _workers = workers;
+        ThreadPool.GetMinThreads(out var min, out var minPorts);
+        ThreadPool.GetMaxThreads(out _, out var maxPorts);
+        if (min > workers)
+        {
+            ThreadPool.SetMinThreads(workers, minPorts);
+            ThreadPool.SetMaxThreads(workers, maxPorts);
+        }
+        else
+        {
+            ThreadPool.SetMaxThreads(workers, maxPorts);
+            ThreadPool.SetMinThreads(workers, minPorts);
         }
     }
 
