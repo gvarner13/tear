@@ -1,0 +1,199 @@
+---
+title: ASP.NET Core APIs
+description: Run a real ASP.NET Core API under tear, with its own Program, a virtual clock, stand-ins for the services it calls, and concurrent requests interleaved in an order tear chooses.
+sidebar:
+  order: 6
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`Tear.Host.AspNetCore` runs your API as it is: its own `Program`, middleware, routing, services and configuration, on ASP.NET Core's in-memory test server. You write the test in C#. It says which requests may come next and what must always hold; tear picks the sequence, shrinks what fails, and replays it.
+
+<Aside type="tip" title="When to use this">
+- The API keeps state, and bugs depend on what happened before.
+- Two requests at once may trip over each other.
+- It calls another service, and you want that service to fail, decline or not answer at any moment.
+
+For one request and its answer, an ordinary `WebApplicationFactory` test is enough.
+</Aside>
+
+## Set it up
+
+You need the `tear` CLI, a tear source checkout (the packages aren't on NuGet) and the .NET 10 SDK. An API on `net8.0` works with the .NET 8 SDK too: use its `TargetFramework` below.
+
+`tear init my-api-tests --kind host --lang dotnet` writes a small API and a test that runs. To test an API you have, add a console project beside it:
+
+{/* check: dotnet-project */}
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../OrdersApi/OrdersApi.csproj" />
+    <ProjectReference Include="../tear/hosts/dotnet/src/Tear.Host.AspNetCore/Tear.Host.AspNetCore.csproj" />
+  </ItemGroup>
+</Project>
+```
+
+## Write a test
+
+This API takes orders, holds the stock, and charges a payments service. Whatever happens, every unit must be in stock, held by a charge that's still open, or sold.
+
+{/* check: dotnet-test */}
+```csharp
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using OrdersApi;
+using Tear.Host;
+using Tear.Host.AspNetCore;
+
+internal static class Host
+{
+    private static Task Main() => TearHost.ServeAsync(new OrdersTest());
+}
+
+public sealed class OrdersTest : StatelessTest
+{
+    private sealed record Stock(int Available);
+
+    public override string Id => "orders";
+
+    public override TestOptions Options { get; } = new()
+    {
+        Services = ["payments"], // tear stands in for these
+        Concurrency = 2,         // up to two requests at once
+        AllowPending = true,     // a trial may end with requests unanswered
+        MaxSteps = 12,
+        Bug = "oversell",        // what --plant-bug turns on
+    };
+
+    public override IReadOnlyList<HostSpec> Hosts { get; } =
+    [
+        WebAppHost.For<OrderService>("api", options =>
+        {
+            options.ServiceUrls["payments"] = "Payments:BaseUrl";
+            options.Settings["Stock:Initial"] = "3";
+            options.Configure = (trial, builder) =>
+            {
+                builder.UseSetting("Stock:Path", Path.Combine(trial.DataDirectory, "stock"));
+                builder.UseSetting("PlantedBug", trial.Bug);
+            };
+            options.Snapshot = async services =>
+                new Stock(await services.GetRequiredService<StockStore>().ReadAsync());
+        }),
+    ];
+
+    public override IEnumerable<Choice> Choices(World<NoState> w)
+    {
+        yield return Choice.Exact(Actions.Send("api", Http.Post("/orders", new NewOrder(1))));
+
+        foreach (var call in w.Calls)
+        {
+            yield return Choice.Exact(Actions.Reply(call, ServiceReply.Json(200, new { charged = true })));
+            yield return Choice.Exact(Actions.Reply(call, ServiceReply.Json(402, new { error = "declined" })));
+            yield return Choice.Exact(Actions.Reply(call, ServiceReply.Cut()));
+        }
+
+        if (w.Calls.Count > 0)
+        {
+            yield return Choice.Exact(Actions.Advance(TimeSpan.FromSeconds(30)));
+        }
+    }
+
+    public override void Check(World<NoState> w)
+    {
+        var api = w.Web("api");
+        var available = api.StateAs<Stock>()!.Available;
+        var held = w.Calls.Count;
+        var sold = api.Answered.Count(order => order.Status == 201);
+
+        Expect.That(available + held + sold, "units accounted for").ToEqual(3);
+    }
+}
+```
+
+Build it, then run it:
+
+```sh
+dotnet build OrdersApi.Tear
+tear test --host 'dotnet OrdersApi.Tear/bin/Debug/net10.0/OrdersApi.Tear.dll' --schedule pct
+```
+
+The planted bug reads the stock and writes it with an `await` between. tear finds it and shrinks it to one step, two orders at once:
+
+```text
+steps:
+  1. [api({"body":{"quantity":1},"method":"POST","path":"/orders"}) | api({"body":{"quantity":1},"method":"POST","path":"/orders"})]
+```
+
+The whole example is [`examples/orders-dotnet`](https://github.com/anomalyco/tear/tree/dev/examples/orders-dotnet).
+
+## The parts of a test
+
+- **`WebAppHost.For<T>`** takes any public type in the API's assembly. A fresh app starts for every trial.
+- **`Http.Get`, `Post`, `Put`, `Patch`, `Delete` and `Send`** are requests. `Http.Abort("r1")` drops the client's connection of a request that's still waiting.
+- **`w.Web("api")`** is what the API looks like at rest: every request so far, with its `Status` and `Body`, or `Pending`; and `StateAs<T>()`, what your `Snapshot` returned. `Error` names an exception the API didn't handle.
+- **`w.Calls`** are the calls the API has open to its services. See [External services](/tear-docs/mbt/external-services/).
+- **`StatelessTest`** is for rules the API's own state can answer. When the test has to remember something, derive from `TearTest<TState>` and update `w.State` in `Reply`.
+- **`Choice.Generated(name, G.…)`** draws an action from a generator, in place of `Choice.Exact`.
+
+| `WebAppOptions` | Use it for |
+|---|---|
+| `ServiceUrls` | The configuration key that holds each service's address |
+| `Settings` | Configuration values |
+| `ConfigureServices` | Replacing a registration, such as pointing a `DbContext` at the trial's own database |
+| `Configure` | Anything else about the web host; it also receives the trial (`Bug`, `DataDirectory`, `Seed`) |
+| `Started` | Creating a schema or seed data, before the first check |
+| `Snapshot` | The state your checks read. It must only read. |
+| `ReplyHeaders` | Response headers to show in replies |
+| `KeepLogging` | Turning the API's own logs back on |
+
+`trial.DataDirectory` is empty when a trial starts and deleted when it ends. Keep every file the API writes there, so trials can't affect each other.
+
+## Races
+
+<Aside type="caution">
+Without `--schedule`, each request runs as far as it can before the next one starts, so races stay hidden. Add `--schedule pct`, or `--schedule random`, to look for them.
+</Aside>
+
+With `--schedule`, tear chooses which request goes on at every `await`. The choice is part of the token, so a race replays every time. Code that leaves the request's scheduler, through `ConfigureAwait(false)` or `Task.Run`, still runs to its end before the next choice, but tear doesn't try other orders for it.
+
+## Time
+
+tear replaces the API's `TimeProvider` with the trial's clock. `Actions.Advance` moves it and fires the timers that fall due: `Task.Delay(…, timeProvider)`, `new CancellationTokenSource(delay, timeProvider)`, `PeriodicTimer` and background services built on them.
+
+Only code that uses the injected `TimeProvider` follows that clock. These don't:
+
+- `DateTime.UtcNow`, `DateTimeOffset.UtcNow` and `Stopwatch`;
+- `Task.Delay` without a `TimeProvider`;
+- `HttpClient.Timeout`. Use a `CancellationTokenSource` on the `TimeProvider`, as the example does.
+
+## Databases
+
+Give each trial its own database, or empty a shared one in `Started`.
+
+- **SQLite** with a file in `trial.DataDirectory` is the simplest. Its driver does its work synchronously, so there's no `await` between statements for tear to use, and a race between two statements may stay hidden.
+- **A database server** is outside the process, and tear waits 20 ms for an answer before it calls the API quiet. If yours can take longer, raise `QuietWindow` in `TestOptions.Quiet`. A window that's too short makes runs differ from each other.
+
+## Limits
+
+- `Guid.NewGuid` and `Random` aren't seeded. A failure that depends on their values may not replay.
+- Static state outlives a trial, because every trial runs in the same process.
+- A streamed response appears once it ends.
+- A thread the API makes for itself is invisible to tear. Wait for it in a host of your own (`ITearHost.SettleAsync`).
+- A step that blocks its thread on another request, a service or time fails as `no-quiet`, naming the request. `await` it instead.
+- There's no property-testing library for .NET, and `tear export` and `tear pin` don't cover .NET tests: keep a failure's token and run it with `--replay`.
+
+## Something other than a web API
+
+`Tear.Host` on its own hosts any .NET code. Implement `ITearHost`: `ActAsync` carries out one action, and `ObserveAsync` returns the snapshot. Start async work with `HostContext.Tasks.Start`, call `RunToQuiet()`, and give the code `HostContext.Clock` as its `TimeProvider`.
+
+## Next
+
+- [Writing a test](/tear-docs/mbt/writing-tests/): the test object in full. The C# API has the same parts.
+- [Concurrency](/tear-docs/mbt/concurrency/): rounds and schedules.
+- [Failures and replay](/tear-docs/mbt/failures/): reading a report and replaying its token.

@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use support::{json, repo_root, said, tear_bin};
+use support::{dotnet_ready, json, repo_root, said, tear_bin};
 
 fn java_major_version() -> Option<u32> {
     let out = Command::new("java")
@@ -668,9 +668,74 @@ fn init_kotlin_is_host_only_and_errors_name_it() {
     );
     assert_eq!(wrong_lang.status.code(), Some(3), "{}", said(&wrong_lang));
     let err = said(&wrong_lang);
-    for language in ["typescript", "rust", "swift", "kotlin"] {
+    for language in ["typescript", "rust", "swift", "kotlin", "dotnet"] {
         assert!(err.contains(language), "missing {language}: {err}");
     }
+}
+
+#[test]
+fn init_dotnet_is_host_only_and_errors_name_it() {
+    let temp = tempfile::tempdir().unwrap();
+    for lang in ["dotnet", "csharp", "cs"] {
+        for kind in [&[][..], &["--kind", "test"], &["--kind", "pbt"]] {
+            let dest = temp.path().join("no-host");
+            let out = init(&dest, &[kind, &["--lang", lang]].concat());
+            assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+            assert!(
+                said(&out).contains(if kind.contains(&"pbt") {
+                    "pbt has no kotlin or dotnet scaffold"
+                } else {
+                    "--kind host"
+                }),
+                "{}",
+                said(&out)
+            );
+            assert!(!dest.exists(), "a failed init creates nothing");
+        }
+    }
+}
+
+#[test]
+fn init_host_dotnet_builds_and_runs_an_api_test() {
+    let temp = tempfile::tempdir().unwrap();
+    let dest = temp.path().join("my-api-tests");
+    let out = init(&dest, &["--kind", "host", "--lang", "dotnet"]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let text = said(&out);
+    assert!(text.contains("PASS initialized host (dotnet)"), "{text}");
+    let host = "dotnet tear/bin/Debug/net10.0/CounterApi.Tear.dll";
+    assert!(
+        text.contains(&format!("dotnet build tear && tear test --host '{host}'")),
+        "{text}"
+    );
+    let readme = std::fs::read_to_string(dest.join("README.md")).unwrap();
+    assert!(readme.starts_with("# my-api-tests\n"), "{readme}");
+    assert!(!readme.contains("__"), "{readme}");
+
+    if !dotnet_ready(&dest.join("tear")) {
+        return;
+    }
+    let run = |args: &[&str], code: i32| {
+        let out = Command::new(tear_bin())
+            .args(["--json", "test", "--host", host])
+            .args(args)
+            .current_dir(&dest)
+            .output()
+            .expect("run tear test");
+        json(&out, code)
+    };
+    assert_eq!(run(&["--runs", "20"], 0)["passed"], 20);
+    let failed = run(&["--plant-bug"], 1);
+    assert_eq!(
+        failed["failure"]["steps"].as_array().unwrap().len(),
+        2,
+        "adding 1 then 2, or 2 then 1: {failed}"
+    );
+    let token = failed["failure"]["replayToken"].as_str().unwrap();
+    assert_eq!(
+        run(&["--plant-bug", "--replay", token], 1)["reproducedFailure"],
+        true
+    );
 }
 
 #[test]

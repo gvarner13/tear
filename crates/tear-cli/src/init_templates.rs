@@ -1032,6 +1032,200 @@ pub fn scaffold_host_kotlin(dest: &Path, name: &str, repo_root: &Path) -> CliRes
     Ok(())
 }
 
+/// The built .NET host, from the scaffold's directory.
+pub(crate) const DOTNET_HOST_DLL: &str = "tear/bin/Debug/net10.0/CounterApi.Tear.dll";
+
+const DOTNET_API_PROJECT: &str = r#"<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+"#;
+
+const DOTNET_API: &str = r#"using CounterApi;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSingleton<Counter>();
+
+var app = builder.Build();
+app.MapGet("/count", (Counter counter) => new { total = counter.Total });
+app.MapPost("/count", (Add add, Counter counter) => new { total = counter.Add(add.By) });
+app.Run();
+
+namespace CounterApi
+{
+    public sealed record Add(int By);
+
+    /// <summary>A running total. The planted bug counts one too many once it reaches three.</summary>
+    public sealed class Counter(IConfiguration configuration)
+    {
+        public int Total { get; private set; }
+
+        public int Add(int by)
+        {
+            Total += by;
+            if (configuration["PlantedBug"] == "skip" && Total >= 3)
+            {
+                Total++;
+            }
+
+            return Total;
+        }
+    }
+}
+"#;
+
+const DOTNET_HOST_PROJECT: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The API under test. Point this at your own project. -->
+    <ProjectReference Include="../api/CounterApi.csproj" />
+    <!-- tear's .NET host helper, built from the tear checkout; it isn't on NuGet. -->
+    <ProjectReference Include="__TEAR__/hosts/dotnet/src/Tear.Host.AspNetCore/Tear.Host.AspNetCore.csproj" />
+  </ItemGroup>
+</Project>
+"#;
+
+const DOTNET_HOST: &str = r#"using CounterApi.Tear;
+using Tear.Host;
+
+// A class of its own, so it can't be confused with the API's Program.
+internal static class Host
+{
+    private static Task Main() => TearHost.ServeAsync(new CounterTest());
+}
+"#;
+
+const DOTNET_TEST: &str = r#"using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Tear.Host;
+using Tear.Host.AspNetCore;
+
+namespace CounterApi.Tear;
+
+/// <summary>What the total should be: the sum of everything the API was asked to add.</summary>
+public sealed record Expected(int Total);
+
+public sealed class CounterTest : TearTest<Expected>
+{
+    private sealed record State(int Total);
+
+    public override string Id => "counter";
+
+    public override TestOptions Options { get; } = new()
+    {
+        Description = "the API's total is the sum of what it was asked to add",
+        MaxSteps = 12,
+        Bug = "skip",
+    };
+
+    /// <summary>The real API. Any public type in its assembly names it.</summary>
+    public override IReadOnlyList<HostSpec> Hosts { get; } =
+    [
+        WebAppHost.For<Counter>("api", options =>
+        {
+            options.Configure = (trial, builder) => builder.UseSetting("PlantedBug", trial.Bug);
+            options.Snapshot = services =>
+                Task.FromResult<object?>(new State(services.GetRequiredService<Counter>().Total));
+        }),
+    ];
+
+    public override Expected InitialState() => new(0);
+
+    public override IEnumerable<Choice> Choices(World<Expected> w) =>
+    [
+        Choice.Exact(Actions.Send("api", Http.Post("/count", new Add(1))), weight: 3),
+        Choice.Exact(Actions.Send("api", Http.Post("/count", new Add(2)))),
+    ];
+
+    public override void Reply(World<Expected> w, Sent sent, JsonElement reply)
+    {
+        w.State = new Expected(w.State.Total + sent.Action.GetProperty("body").As<Add>()!.By);
+        Expect.That(reply.AsHttp().Status, "it's accepted").ToEqual(200);
+    }
+
+    public override void Check(World<Expected> w) =>
+        Expect.That(w.Web("api").StateAs<State>()!.Total, "total").ToEqual(w.State.Total);
+}
+"#;
+
+const DOTNET_README: &str = r#"# __NAME__
+
+A real ASP.NET Core API (`api/`) and the tear test that drives it (`tear/`). The API runs with its
+own `Program`, middleware, services and configuration, in the host's process.
+
+## Run it
+
+Needs the .NET 10 SDK. From this directory:
+
+```sh
+dotnet build tear
+tear test --host 'dotnet __DLL__'
+tear test --host 'dotnet __DLL__' --plant-bug
+```
+
+## Use it on your own API
+
+1. In `tear/CounterApi.Tear.csproj`, point the first `ProjectReference` at your API's project, and
+   use its `TargetFramework` (`net8.0` or later).
+2. In `tear/CounterTest.cs`, change `WebAppHost.For<Counter>` to any public type in your API.
+3. Offer your own requests in `Choices`, and write what must always hold in `Check`.
+4. If your API calls other services, list them in `TestOptions.Services` and give each one's
+   configuration key in `options.ServiceUrls`; `Choices` then answers the calls in `w.Calls`.
+5. To look for races, set `Concurrency = 2` in `TestOptions` and add `--schedule pct` to the
+   command. tear then chooses the order the requests' `await`s run in.
+
+Read time through an injected `TimeProvider`: it's the trial's clock, and `Actions.Advance` moves
+it. The book's ASP.NET Core page has the details.
+"#;
+
+/// A path in an MSBuild project: escaped for MSBuild first, then for XML.
+fn msbuild_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        match c {
+            '%' | '$' | '@' | '\'' | '(' | ')' | ';' | '?' | '*' => {
+                out.push_str(&format!("%{:02X}", c as u32));
+            }
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn scaffold_host_dotnet(dest: &Path, name: &str, repo_root: &Path) -> CliResult<()> {
+    let host_project =
+        DOTNET_HOST_PROJECT.replace("__TEAR__", &msbuild_path(&repo_root.to_string_lossy()));
+    let readme = DOTNET_README
+        .replace("__DLL__", DOTNET_HOST_DLL)
+        .replace("__NAME__", name);
+    fs::create_dir_all(dest.join("api")).map_err(err)?;
+    fs::create_dir_all(dest.join("tear")).map_err(err)?;
+    for (path, text) in [
+        ("api/CounterApi.csproj", DOTNET_API_PROJECT),
+        ("api/Program.cs", DOTNET_API),
+        ("tear/CounterApi.Tear.csproj", &host_project),
+        ("tear/Host.cs", DOTNET_HOST),
+        ("tear/CounterTest.cs", DOTNET_TEST),
+        ("README.md", &readme),
+        (".gitignore", "bin/\nobj/\n"),
+    ] {
+        fs::write(dest.join(path), text).map_err(err)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1205,6 +1399,17 @@ mod tests {
         assert!(
             build.contains("mainClass.set(\"class_.MainKt\")"),
             "{build}"
+        );
+    }
+
+    #[test]
+    fn a_checkout_path_survives_msbuild_and_xml() {
+        let dir = tempfile::tempdir().unwrap();
+        scaffold_host_dotnet(dir.path(), "x", Path::new("/a & b/$(c);100%")).unwrap();
+        let project = fs::read_to_string(dir.path().join("tear/CounterApi.Tear.csproj")).unwrap();
+        assert!(
+            project.contains("Include=\"/a &amp; b/%24%28c%29%3B100%25/hosts/dotnet/src/"),
+            "{project}"
         );
     }
 }

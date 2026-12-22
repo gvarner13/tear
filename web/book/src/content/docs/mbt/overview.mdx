@@ -132,6 +132,7 @@ The same test object drives one app, several apps, or a component. Pick the shap
 | One app: an HTTP handler, a store, a queue, a library | **`*.tear.ts`** with `host({...})` | The app in the test's process, opened and driven by its host. |
 | Several apps that talk to each other | **`*.system.ts`** with process hosts | One process per host, plus a driver that runs the test. tear carries every message, the clock and the scheduler. See [Deterministic tests](/tear-docs/mbt/systems/). |
 | A UI component, on its own | **`*.tear.tsx`** with `browser()` | The component in a browser host, as a one-node test. See [Components](/tear-docs/mbt/components/). |
+| An ASP.NET Core API | Any host command: `dotnet` and the test you built | The API itself, on an in-memory server. See [ASP.NET Core APIs](/tear-docs/mbt/aspnetcore/). |
 | An app in Rust or Swift | A Rust crate or any host command | The same test API in the language's helper: `tear_host::Test` or `TearHost.TearTest`. See [Hosts](/tear-docs/mbt/hosts/). |
 
 A process-host test has the same shape as a local-host test, with two differences: `choices` reads a `World` of every node's snapshot, the open service calls and the clock, and `reply` receives each host's reply, which may arrive in a later step. The [systems page](/tear-docs/mbt/systems/) has the details.

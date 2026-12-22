@@ -22,8 +22,9 @@ Follow this page once per machine. Install the CLI first: everything in the [Qui
 | **Model-based tests in Rust** (`tear-host`) | Rust and Cargo; the test is a crate binary that calls `serve_tests`, built and run by `tear test` | Linux, macOS, Windows |
 | **Model-based tests in Swift** (`TearHost`) | Swift 6.0 or later; the test is a host binary that calls `serveTests` | Linux, macOS, iOS |
 | **Model-based tests in Kotlin** (`tear-host`) | JDK 17 or later and Gradle; the test is a host on the JVM that calls `serveTests` | Linux, macOS, Windows (JVM); Android 7.0+ (API 24) for the Android module |
+| **Model-based tests in .NET** (`Tear.Host`, `Tear.Host.AspNetCore`) | The .NET 10 SDK, or the .NET 8 SDK for a `net8.0` app, and a tear source checkout; the test is a console program that calls `TearHost.ServeAsync` | Tested on Linux only so far |
 | **Mobile apps** (iOS Simulator, Android emulator or device) | For iOS: macOS with Xcode and an iOS simulator. For Android: an Android SDK with `platform-tools` (`adb`) and an emulator or a USB device. | `tear test` runs on the machine; the app runs on the simulator or device |
-| **Hosts** in TypeScript, Rust, Swift or Kotlin | Bun (`@anomaly/tear/host`), Cargo (`tear-host`), Swift 6.0+ (`TearHost`), JDK 17+ and Gradle (`tear-host`) | Linux, macOS, Windows (Swift: Linux, macOS, iOS; Kotlin: JVM and Android) |
+| **Hosts** in TypeScript, Rust, Swift, Kotlin or .NET | Bun (`@anomaly/tear/host`), Cargo (`tear-host`), Swift 6.0+ (`TearHost`), JDK 17+ and Gradle (`tear-host`), .NET 8 or 10 (`Tear.Host`) | Linux, macOS, Windows (Swift: Linux, macOS, iOS; Kotlin: JVM and Android; .NET: tested on Linux) |
 | **Browser components** (`*.tear.tsx`) | `@anomaly/tear-browser` (Playwright/Chromium) | Linux, macOS, Windows |
 | **Cloudflare apps** (Workers, Durable Objects, D1, KV) | `@anomaly/tear-cloudflare` (`workerd`) | Linux, macOS, Windows |
 | **Property tests in TypeScript** (`@anomaly/tear/pbt`) | Bun or Node.js. Adapters also exist for Node.js's `node:test`, Vitest and Jest. | Linux, macOS, Windows |
@@ -173,11 +174,12 @@ tear init my-ts-host --kind host --lang typescript
 tear init my-rust-host --kind host --lang rust
 tear init my-swift-host --kind host --lang swift
 tear init my-kotlin-host --kind host --lang kotlin
+tear init my-api-tests --kind host --lang dotnet
 ```
 
-A TypeScript host runs with `tear test --host 'bun host.ts'`; a Rust crate is found and built by `tear test path/to/Cargo.toml`; a Swift host is a binary you build and pass to `tear test --host`; a Kotlin host is a Gradle project whose `main` serves on whichever channel tear gives it — `TEAR_CHANNEL_FDS` under `--host`, or `TEAR_SOCKET` when you start it yourself and pass `--listen`. Each scaffold implements the same `Test` / `TearTest` hooks: `open`, `choices`, `act`, `check`.
+A TypeScript host runs with `tear test --host 'bun host.ts'`; a Rust crate is found and built by `tear test path/to/Cargo.toml`; a Swift host is a binary you build and pass to `tear test --host`; a Kotlin host is a Gradle project whose `main` serves on whichever channel tear gives it — `TEAR_CHANNEL_FDS` under `--host`, or `TEAR_SOCKET` when you start it yourself and pass `--listen`; a .NET host is a console project you build and run with `tear test --host 'dotnet <path to its .dll>'` (see [ASP.NET Core APIs](/tear-docs/mbt/aspnetcore/)). Each scaffold implements the same `Test` / `TearTest` hooks: `open`, `choices`, `act`, `check`.
 
-`--lang kotlin` is for hosts only: `tear init --kind test` writes a TypeScript test, while a host serves a test written in the host's own language (`Test` in Rust, `TearTest` in Swift and Kotlin).
+`--lang kotlin` and `--lang dotnet` are for hosts only: `tear init --kind test` writes a TypeScript test, while a host serves a test written in the host's own language (`Test` in Rust, `TearTest` in Swift, Kotlin and .NET).
 
 ### Property tests
 
@@ -271,7 +273,7 @@ Ways forward, depending on how much determinism you need:
 tear doctor
 ```
 
-`tear doctor` reports your OS and architecture and which of the toolchains tear uses its probes can find, on your `PATH`, through a `TEAR_*` override, or, for `adb`, in the Android SDK: `cargo` and `rustc` (Rust hosts and property tests), `bun` (TypeScript tests, hosts, systems and property tests; `TEAR_BUN` overrides it), `node` (optional: runs `js({ engine: "node" })` hosts in systems, and is needed to run the npm package's `tear` launcher directly; `TEAR_NODE` overrides it), `swift` (Swift hosts and `TearPBT`), `java` (Kotlin hosts; `TEAR_JAVA` overrides it), `adb` (Android Emulator/devices; `TEAR_ADB` is the preferred candidate), `simctl` (iOS Simulator on macOS; `TEAR_XCRUN` overrides the `xcrun` launcher that runs it), and `ffmpeg` (`tear view --video`; `TEAR_FFMPEG` overrides it). Each probe tries its candidates in order and reports the first that answers, so `adb` is found through `TEAR_ADB`, then `adb` on your `PATH`, then the Android SDK's `platform-tools` under `$ANDROID_HOME` or `~/Library/Android/sdk`, and is reported even when `TEAR_ADB` points somewhere invalid. A machine with everything installed prints lines like these:
+`tear doctor` reports your OS and architecture and which of the toolchains tear uses its probes can find, on your `PATH`, through a `TEAR_*` override, or, for `adb`, in the Android SDK: `cargo` and `rustc` (Rust hosts and property tests), `bun` (TypeScript tests, hosts, systems and property tests; `TEAR_BUN` overrides it), `node` (optional: runs `js({ engine: "node" })` hosts in systems, and is needed to run the npm package's `tear` launcher directly; `TEAR_NODE` overrides it), `swift` (Swift hosts and `TearPBT`), `java` (Kotlin hosts; `TEAR_JAVA` overrides it), `dotnet` (.NET hosts), `adb` (Android Emulator/devices; `TEAR_ADB` is the preferred candidate), `simctl` (iOS Simulator on macOS; `TEAR_XCRUN` overrides the `xcrun` launcher that runs it), and `ffmpeg` (`tear view --video`; `TEAR_FFMPEG` overrides it). Each probe tries its candidates in order and reports the first that answers, so `adb` is found through `TEAR_ADB`, then `adb` on your `PATH`, then the Android SDK's `platform-tools` under `$ANDROID_HOME` or `~/Library/Android/sdk`, and is reported even when `TEAR_ADB` points somewhere invalid. A machine with everything installed prints lines like these:
 
 ```text
 PASS tear doctor
@@ -282,6 +284,7 @@ PASS tear doctor
   node: v26.7.0
   swift: swift-driver version: ...
   java: openjdk version "21.0.5" ...
+  dotnet: 10.0.405
   adb: Android Debug Bridge version ...
   simctl: xcrun simctl (installed)
   ffmpeg: ffmpeg version ...
@@ -292,6 +295,7 @@ PASS tear doctor
     Node JS hosts: tools found
     Swift hosts & TearPBT: tool found
     Kotlin/JVM hosts: tool found
+    .NET hosts: tool found
     Video export: tool found
 ```
 

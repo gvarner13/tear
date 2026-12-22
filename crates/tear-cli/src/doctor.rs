@@ -8,14 +8,14 @@ pub const HELP: &str = "\
 tear doctor — check the host OS and architecture and the toolchains tear uses
 
 Reports the host's OS and architecture, and which of cargo, rustc, bun, node, swift, ffmpeg,
-java, adb and simctl are available (bun from TEAR_BUN, node from TEAR_NODE, ffmpeg from
+java, dotnet, adb and simctl are available (bun from TEAR_BUN, node from TEAR_NODE, ffmpeg from
 TEAR_FFMPEG, java from TEAR_JAVA, adb from TEAR_ADB and xcrun from TEAR_XCRUN when set).
 cargo, rustc and bun run Rust and TypeScript tests, hosts and property tests; node is optional;
 needed for js({ engine: \"node\" }) hosts and to run the npm package's `tear` launcher directly
 (Bun-only installs can use `bunx --bun tear` or `bun --bun x tear` instead, or the standalone
 binary); swift runs Swift hosts and TearPBT; ffmpeg lets tear view write
---video; java runs Kotlin/JVM hosts; adb is the tool you drive Android devices and emulators
-with (its `adb reverse` is the device's way back to tear's listener); simctl is the tool you
+--video; java runs Kotlin/JVM hosts; dotnet runs .NET hosts; adb is the tool you drive Android
+devices and emulators with (its `adb reverse` is the device's way back to tear's listener); simctl is the tool you
 drive iOS simulators with (macOS only, via xcrun simctl). tear itself invokes neither adb nor
 simctl; it reports whether they are there. Also summarizes per-layer tool availability: whether
 doctor's probes found each layer's required executables, on PATH or through the TEAR_* overrides
@@ -145,6 +145,11 @@ const LAYERS: &[LayerSpec] = &[
         requires: LayerRequirement::All(&["java"]),
     },
     LayerSpec {
+        key: "dotnet_hosts",
+        label: ".NET hosts",
+        requires: LayerRequirement::All(&["dotnet"]),
+    },
+    LayerSpec {
         key: "video_export",
         label: "Video export",
         requires: LayerRequirement::All(&["ffmpeg"]),
@@ -257,6 +262,12 @@ fn tools() -> Vec<Tool> {
             "java",
             from_env("TEAR_JAVA", "java"),
             "runs Kotlin/JVM hosts (needed by `tear init --kind host --lang kotlin`)",
+            true,
+        ),
+        tool(
+            "dotnet",
+            "dotnet".to_owned(),
+            "builds and runs .NET hosts (needed by `tear init --kind host --lang dotnet`)",
             true,
         ),
         Tool {
@@ -717,9 +728,18 @@ sleep 30
         found.insert("rustc", false);
         found.insert("swift", false);
         found.insert("java", false);
+        found.insert("dotnet", true);
         found.insert("ffmpeg", true);
 
         let (lines, map) = layer_readiness(&found);
+        assert!(
+            lines.iter().any(|l| l == ".NET hosts: tool found"),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "Kotlin/JVM hosts: needs java"),
+            "{lines:?}"
+        );
         assert!(
             lines
                 .iter()

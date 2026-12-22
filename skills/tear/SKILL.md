@@ -7,7 +7,7 @@ description: Add tear tests to a project and read their failures. Property-based
 
 tear finds bugs by generating inputs (property tests) or sequences of actions (model tests) against **your real code**, then **shrinks** any failure to a minimal case and prints a **replay token** (`tpbt2_…` for property tests, `tpbt1_…` for model tests) that reproduces it exactly. Nothing is mocked except external services, which tear stands in for at the network boundary.
 
-The examples below are TypeScript. For Rust, Swift and Kotlin (including iOS and Android apps), follow the linked pages and examples. Docs (the book): https://github.com/anomalyco/tear/blob/dev/web/book/src/content/docs — start with `start/choosing-a-layer.mdx`.
+The examples below are TypeScript. For Rust, Swift, Kotlin (including iOS and Android apps) and .NET (including ASP.NET Core APIs), follow the linked pages and examples. Docs (the book): https://github.com/anomalyco/tear/blob/dev/web/book/src/content/docs — start with `start/choosing-a-layer.mdx`.
 
 ## Work in passes
 
@@ -43,7 +43,9 @@ If you can say what's right **for one input without knowing any history**, write
 ## Install
 
 - **TypeScript** (npm, pnpm, yarn or bun, whichever the project uses): `npm i -D @anomaly/tear`. It ships the `tear` CLI (`npx tear --version`) and `@anomaly/tear/pbt` (+ `/pbt/bun`, `/pbt/vitest`, `/pbt/jest`, `/pbt/node`), `/mbt` and `/host/*`. Model tests also need [Bun](https://bun.sh) on PATH.
-- **Rust, Swift and Kotlin**: see the [installation page](https://github.com/anomalyco/tear/blob/dev/web/book/src/content/docs/start/installation.mdx). Rust and Swift take the dependency line it gives, never a `path =` dependency on a tear checkout you find on the machine; a Kotlin host is a Gradle project that `includeBuild`s a tear checkout's `hosts/kotlin`. Don't run `tear init` inside an existing project.
+- **Rust, Swift and Kotlin**: see the [installation page](https://github.com/anomalyco/tear/blob/dev/web/book/src/content/docs/start/installation.mdx). Rust and Swift take the dependency line it gives, never a `path =` dependency on a tear checkout you find on the machine; a Kotlin host is a Gradle project that `includeBuild`s a tear checkout's `hosts/kotlin`.
+- **.NET, ASP.NET Core APIs**: follow [aspnetcore.mdx](https://github.com/anomalyco/tear/blob/dev/web/book/src/content/docs/mbt/aspnetcore.mdx). A console project references the API and a tear checkout's `hosts/dotnet/src/Tear.Host.AspNetCore` (not on NuGet); `dotnet build` it, then `tear test --host 'dotnet <its .dll>' --schedule pct`. Without `--schedule`, races between requests stay hidden. Code must take time from the injected `TimeProvider`.
+- Don't run `tear init` inside an existing project.
 - `tear doctor` checks the toolchains.
 
 ## Property tests
@@ -92,6 +94,7 @@ A model test never calls your code directly: it talks to **hosts**. A host wraps
 | `cloudflare()` from `@anomaly/tear-cloudflare` | Workers, Durable Objects, D1 and KV in `workerd` | [cloudflare.mdx](https://github.com/anomalyco/tear/blob/dev/web/book/src/content/docs/mbt/cloudflare.mdx) |
 | `mysqlServer()` from `@anomaly/tear/host/db` | Real MySQL, with each statement a choice point | [databases.mdx](https://github.com/anomalyco/tear/blob/dev/web/book/src/content/docs/mbt/databases.mdx) |
 | Rust `tear-host`, Swift `TearHost`, Kotlin `tear-host` | A host written in Rust, Swift (iOS Simulator/device) and Kotlin (Android/Compose); a phone or simulator host dials in with `--listen` | [rust-api.mdx](https://github.com/anomalyco/tear/blob/dev/web/book/src/content/docs/reference/rust-api.mdx), [hosts.mdx](https://github.com/anomalyco/tear/blob/dev/web/book/src/content/docs/mbt/hosts.mdx), [mobile.mdx](https://github.com/anomalyco/tear/blob/dev/web/book/src/content/docs/mbt/mobile.mdx), example [counter](https://github.com/anomalyco/tear/tree/dev/examples/counter), [ledger](https://github.com/anomalyco/tear/tree/dev/examples/ledger) |
+| .NET `Tear.Host`, `Tear.Host.AspNetCore` | A real ASP.NET Core API, its concurrent requests and the services it calls, tested in C# | [aspnetcore.mdx](https://github.com/anomalyco/tear/blob/dev/web/book/src/content/docs/mbt/aspnetcore.mdx), example [orders-dotnet](https://github.com/anomalyco/tear/tree/dev/examples/orders-dotnet) |
 | Any process, via `tear test --host 'cmd'` or `--listen ADDR` | Anything that speaks tear's JSON-lines host protocol (spawned or dialing in over Unix socket / loopback TCP) | [host-protocol.mdx](https://github.com/anomalyco/tear/blob/dev/web/book/src/content/docs/reference/host-protocol.mdx) |
 | Fake services (`services: ["llm"]`) | Stand-ins for external APIs the app calls, answered by the test | [external-services.mdx](https://github.com/anomalyco/tear/blob/dev/web/book/src/content/docs/mbt/external-services.mdx), example [llm-chat](https://github.com/anomalyco/tear/tree/dev/examples/llm-chat) |
 
@@ -224,3 +227,4 @@ Inside `check`, `w.collect(tag, category?)` records a label on that check point 
 | Rust host | [counter](https://github.com/anomalyco/tear/tree/dev/examples/counter) |
 | Swift host | [ledger/hosts/swift](https://github.com/anomalyco/tear/tree/dev/examples/ledger/hosts/swift) |
 | Kotlin host | [ledger/hosts/kotlin](https://github.com/anomalyco/tear/tree/dev/examples/ledger/hosts/kotlin) |
+| ASP.NET Core API | [orders-dotnet](https://github.com/anomalyco/tear/tree/dev/examples/orders-dotnet) |
