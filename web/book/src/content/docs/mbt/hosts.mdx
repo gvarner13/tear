@@ -95,7 +95,7 @@ A process-host test's `act` records sends, service replies and environment chang
 
 All of a test's hosts are local or all are process hosts. Mixing them is refused with a clear error.
 
-A host written with another language's helper is a process host too: a Rust crate serving a `tear_host::Test`, a Swift `TearHostApp`, or a Kotlin `TearHostApp`. tear starts it like the four kinds when it can — `tear test <crate>`, `--host '<command>'`, or the language's own binary — or, with `tear test <file> --listen <PATH|HOST:PORT>`, waits for a host started elsewhere to dial in. The last form is the only one available on a phone, where the platform owns the process.
+A host written with another language's helper is a process host too: a Rust crate serving a `tear_host::Test`, a Swift `TearHostApp`, a Kotlin `TearHostApp`, or a .NET `ITearHost` (with `WebAppHost` for [ASP.NET Core APIs](/tear-docs/mbt/aspnetcore/)). tear starts it like the four kinds when it can — `tear test <crate>`, `--host '<command>'`, or the language's own binary — or, with `tear test <file> --listen <PATH|HOST:PORT>`, waits for a host started elsewhere to dial in. The last form is the only one available on a phone, where the platform owns the process.
 
 ## Capabilities at a glance
 
@@ -305,7 +305,7 @@ let index = self
 // tasks[index] is the task the schedule chose; run it until its next yield.
 ```
 
-`Task::new(id)` takes an opaque id; `.labeled("charge")` gives it the stable name a saved schedule addresses. `StepScheduler` follows the same rule and the same seeded draws as the TypeScript schedulers, and the Kotlin helper ships the same type for a host that runs its own tasks.
+`Task::new(id)` takes an opaque id; `.labeled("charge")` gives it the stable name a saved schedule addresses. `StepScheduler` follows the same rule and the same seeded draws as the TypeScript schedulers, and the Kotlin and .NET helpers ship the same type for a host that runs its own tasks. A .NET host rarely needs it: `HostContext.Tasks` already runs its `async` code one continuation at a time, in the order tear chooses.
 
 Swift hosts don't take a scheduler. An app that needs its own task order should run it on a deterministic executor of its own and report `nextTimerNs`.
 
@@ -387,9 +387,10 @@ tear init my-ts-host --kind host --lang typescript
 tear init my-rust-host --kind host --lang rust
 tear init my-swift-host --kind host --lang swift
 tear init my-kotlin-host --kind host --lang kotlin
+tear init my-api-tests --kind host --lang dotnet
 ```
 
-Each writes a small counter test and its run instructions. `tear test <dir>/Cargo.toml` runs the Rust one; the TypeScript and Swift ones run with `--host`; the Kotlin one is a Gradle project with a `main` that serves on whatever channel tear gives it (`TEAR_CHANNEL_FDS` under `--host`), so it runs with `--host` too, or you start it yourself with `TEAR_SOCKET` set and pass `--listen`:
+Each writes a small counter test and its run instructions. `tear test <dir>/Cargo.toml` runs the Rust one; the TypeScript, Swift and .NET ones run with `--host`; the Kotlin one is a Gradle project with a `main` that serves on whatever channel tear gives it (`TEAR_CHANNEL_FDS` under `--host`), so it runs with `--host` too, or you start it yourself with `TEAR_SOCKET` set and pass `--listen`:
 
 ```sh
 tear test --listen 127.0.0.1:9000

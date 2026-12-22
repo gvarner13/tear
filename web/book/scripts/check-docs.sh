@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the book's pages end whole, and its code: the marked snippets (TypeScript, Rust PBT on tear-pbt alone, the Rust
-# existing-project guide, the HTTP service guide's crate, a tear-host Host and Test, a typed system's custom act), the checked
+# existing-project guide, the HTTP service guide's crate, the ASP.NET Core page's test, a tear-host Host and Test, a typed system's custom act), the checked
 # CLI walkthrough, and that every tear command shown in the book names real subcommands and flags.
 # A checked block is marked in its .mdx page by an MDX comment on the line before the fence: {/* check: NAME */}
 set -euo pipefail
@@ -26,7 +26,7 @@ extract_block() {
   ' "$file" > "$out" || { echo "no '$marker' block in $file" >&2; return 1; }
 }
 
-echo "[1/9] Every page ends with a newline (a page cut short usually doesn't)..."
+echo "[1/10] Every page ends with a newline (a page cut short usually doesn't)..."
 for page in $(find "$BOOK" -name '*.mdx' -o -name '*.md' | sort); do
   if [ -n "$(tail -c 1 "$page")" ]; then
     echo "  $page doesn't end with a newline: was it cut short?" >&2
@@ -34,11 +34,11 @@ for page in $(find "$BOOK" -name '*.mdx' -o -name '*.md' | sort); do
   fi
 done
 
-echo "[2/9] Cargo doctests (tear-pbt-core, tear-pbt, tear-mbt-core, tear-protocol, tear-host, tear-run)..."
+echo "[2/10] Cargo doctests (tear-pbt-core, tear-pbt, tear-mbt-core, tear-protocol, tear-host, tear-run)..."
 cargo test --locked -p tear-pbt-core -p tear-pbt -p tear-mbt-core -p tear-protocol -p tear-host -p tear-run --doc --quiet
 checked=$((checked + 1))
 
-echo "[3/9] TypeScript property without a test runner (pbt/typescript.mdx)..."
+echo "[3/10] TypeScript property without a test runner (pbt/typescript.mdx)..."
 # The page imports the published package name; map it onto this checkout's sources.
 ts_doc="$scratch/ts-doc"
 pkg="$ts_doc/node_modules/@anomaly/tear"
@@ -66,7 +66,7 @@ extract_block "ts" "pbt/typescript.mdx" "$ts_doc/doc_check.ts"
 (cd "$ts_doc" && bun doc_check.ts)
 checked=$((checked + 1))
 
-echo "[4/9] Rust programs: a property with tear-pbt alone (pbt/rust.mdx), the existing-project guide's crate, and a tear-host Host and Test (reference/rust-api.mdx)..."
+echo "[4/10] Rust programs: a property with tear-pbt alone (pbt/rust.mdx), the existing-project guide's crate, and a tear-host Host and Test (reference/rust-api.mdx)..."
 mkdir -p "$scratch/rust-pbt/src/bin"
 extract_block "rust-pbt" "pbt/rust.mdx" "$scratch/rust-pbt/src/bin/pbt_doc.rs"
 printf '%s\n' \
@@ -140,7 +140,7 @@ cargo run --quiet --manifest-path "$scratch/rust-test/Cargo.toml" --bin tear-doc
 checked=$((checked + 1))
 
 if command -v swift >/dev/null 2>&1; then
-  echo "[5/9] Swift property without a test framework (pbt/swift.mdx) and the mobile page's Swift host (mbt/mobile.mdx)..."
+  echo "[5/10] Swift property without a test framework (pbt/swift.mdx) and the mobile page's Swift host (mbt/mobile.mdx)..."
   mkdir -p "$scratch/swift-check/Sources/DocCheck"
   extract_block "swift" "pbt/swift.mdx" "$scratch/swift-check/Sources/DocCheck/main.swift"
   printf '%s\n' \
@@ -259,10 +259,10 @@ EOF
   fi
   checked=$((checked + 1))
 else
-  echo "[5/9] Swift not on PATH; skipping the Swift snippets."
+  echo "[5/10] Swift not on PATH; skipping the Swift snippets."
 fi
 
-echo "[6/9] Checked CLI walkthrough (reference/cli.mdx) and the HTTP service guide (guides/http-service.mdx)..."
+echo "[6/10] Checked CLI walkthrough (reference/cli.mdx) and the HTTP service guide (guides/http-service.mdx)..."
 cargo build --locked --quiet -p tear-cli
 TEAR_BIN="$CARGO_TARGET_DIR/debug/tear"
 tear() { "$TEAR_BIN" "$@"; }
@@ -308,13 +308,38 @@ fi
 grep -q "assert:reply@/body/id" "$scratch/guide-bug.log" || { cat "$scratch/guide-bug.log" >&2; exit 1; }
 checked=$((checked + 1))
 
-echo "[7/9] TypeScript task scheduler snippet (mbt/hosts.mdx)..."
+if [ -z "${TEAR_SKIP_DOTNET_HOST:-}" ] && command -v dotnet >/dev/null 2>&1; then
+  echo "[7/10] ASP.NET Core page's project and test (mbt/aspnetcore.mdx), run by tear..."
+  dotnet_doc="$scratch/dotnet"
+  # Copies, not a link to the checkout: MSBuild takes outputs it knows by another path for stale ones and deletes them.
+  mkdir -p "$dotnet_doc/OrdersApi.Tear" "$dotnet_doc/tear/hosts"
+  cp -R "$ROOT/examples/orders-dotnet/api" "$dotnet_doc/OrdersApi"
+  cp -R "$ROOT/hosts/dotnet" "$dotnet_doc/tear/hosts/dotnet"
+  find "$dotnet_doc" -type d \( -name bin -o -name obj \) -prune -exec rm -rf -- {} +
+  extract_block "dotnet-project" "mbt/aspnetcore.mdx" "$dotnet_doc/OrdersApi.Tear/OrdersApi.Tear.csproj"
+  extract_block "dotnet-test" "mbt/aspnetcore.mdx" "$dotnet_doc/OrdersApi.Tear/OrdersTest.cs"
+  dotnet build "$dotnet_doc/OrdersApi.Tear" --nologo -v quiet
+  dotnet_test() {
+    (cd "$dotnet_doc" && "$TEAR_BIN" test --host 'dotnet OrdersApi.Tear/bin/Debug/net10.0/OrdersApi.Tear.dll' --schedule pct "$@") >"$scratch/dotnet.log" 2>&1
+  }
+  dotnet_test --runs 20 || { echo "the ASP.NET Core page's test failed without --plant-bug" >&2; cat "$scratch/dotnet.log" >&2; exit 1; }
+  if dotnet_test --plant-bug; then
+    echo "the ASP.NET Core page's planted bug wasn't found" >&2
+    exit 1
+  fi
+  grep -qF '1. [api({"body":{"quantity":1},"method":"POST","path":"/orders"}) | api({"body":{"quantity":1},"method":"POST","path":"/orders"})]' "$scratch/dotnet.log" || { cat "$scratch/dotnet.log" >&2; exit 1; }
+  checked=$((checked + 1))
+else
+  echo "[7/10] dotnet not on PATH, or TEAR_SKIP_DOTNET_HOST is set; skipping the ASP.NET Core page."
+fi
+
+echo "[8/10] TypeScript task scheduler snippet (mbt/hosts.mdx)..."
 extract_block "task-scheduler" "mbt/hosts.mdx" "$ROOT/examples/replica-push-ts/.doc_check.ts"
 bun "$ROOT/examples/replica-push-ts/.doc_check.ts"
 rm -f "$ROOT/examples/replica-push-ts/.doc_check.ts"
 checked=$((checked + 1))
 
-echo "[8/9] TypeScript named-node custom act snippet (mbt/systems.mdx)..."
+echo "[9/10] TypeScript named-node custom act snippet (mbt/systems.mdx)..."
 # The snippet is a whole Test file; the effect example it borrows its imports from typechecks it.
 extract_block "system-custom-act" "mbt/systems.mdx" "$ROOT/examples/two-host-race-effect/.doc_check.ts"
 printf '{"extends":"./tsconfig.json","include":[".doc_check.ts"]}\n' > "$ROOT/examples/two-host-race-effect/.doc_check.tsconfig.json"
@@ -322,7 +347,7 @@ printf '{"extends":"./tsconfig.json","include":[".doc_check.ts"]}\n' > "$ROOT/ex
 rm -f "$ROOT/examples/two-host-race-effect/.doc_check.ts" "$ROOT/examples/two-host-race-effect/.doc_check.tsconfig.json"
 checked=$((checked + 1))
 
-echo "[9/9] Every tear command shown in the book names real subcommands and flags..."
+echo "[10/10] Every tear command shown in the book names real subcommands and flags..."
 surface="$(node web/book/scripts/check-cli-commands.mjs "$TEAR_BIN" "$BOOK")"
 echo "  $surface"
 checked=$((checked + ${surface%% *}))

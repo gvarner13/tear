@@ -23,8 +23,9 @@ This page is the full specification. You only need it to write a host without on
 | TypeScript | `serveTests` and `host()` from `@anomaly/tear/host`; `js()`, `effectHost()`, `browser()`, `cloudflare()` process hosts | `hosts/typescript`, `hosts/browser`, `hosts/cloudflare` |
 | Swift | `serveTests` from `TearHost`, with a `TearHostApp` and a `TearTest`; `connectAndServe` for a host embedded in a simulator or device app | `hosts/swift` |
 | Kotlin | `serveTests` from `tear-host`, with a `TearHostApp` and a `TearTest`; `connectAndServe` for a host in an instrumented Android test | `hosts/kotlin` |
+| .NET | `TearHost.ServeAsync` from `Tear.Host`, with an `ITearHost` and a `TearTest`; `WebAppHost` from `Tear.Host.AspNetCore` for a web API; `TearHost.ConnectAsync` for a host that dials in | `hosts/dotnet` |
 
-The frame types and strict codecs are `tear_protocol::wire` and `tear_protocol::driver` in `crates/tear-protocol` on tear's side, `hosts/typescript/src/system/protocol.ts` on the TypeScript side, `Protocol.swift` on the Swift side, and `hosts/kotlin/tear-host/src/main/kotlin/dev/tear/host/wire/` on the Kotlin side. Cross-language tests hold them to the same bytes: the Kotlin helper's golden frames are copied from `crates/tear-protocol/tests/v4.rs`, so a frame it writes is the frame Rust writes.
+The frame types and strict codecs are `tear_protocol::wire` and `tear_protocol::driver` in `crates/tear-protocol` on tear's side, `hosts/typescript/src/system/protocol.ts` on the TypeScript side, `Protocol.swift` on the Swift side, and `hosts/kotlin/tear-host/src/main/kotlin/dev/tear/host/wire/` on the Kotlin side, and `hosts/dotnet/src/Tear.Host/Wire/` on the .NET side. Cross-language tests hold them to the same bytes: the Kotlin helper's golden frames are copied from `crates/tear-protocol/tests/v4.rs`, so a frame it writes is the frame Rust writes.
 
 ## Channels
 
@@ -356,7 +357,7 @@ With `tear test --record <DIR>`, every host's `open` carries `recordDir`, a fres
 
 ## Protocol tests
 
-The Rust, TypeScript and Kotlin codecs are held to the same bytes: `crates/tear-protocol/tests/v4.rs` has round-trip and rejection tests for every frame and field, `hosts/typescript/test/system/protocol.test.ts` checks the TypeScript side against the same fixtures, and `hosts/kotlin/tear-host/src/test/kotlin/dev/tear/host/WireConformanceTest.kt` transcribes the same frames by hand, so it pins them without a shared file. Swift has its own protocol tests over the same frames.
+The Rust, TypeScript and Kotlin codecs are held to the same bytes: `crates/tear-protocol/tests/v4.rs` has round-trip and rejection tests for every frame and field, `hosts/typescript/test/system/protocol.test.ts` checks the TypeScript side against the same fixtures, and `hosts/kotlin/tear-host/src/test/kotlin/dev/tear/host/WireConformanceTest.kt` transcribes the same frames by hand, so it pins them without a shared file, as `hosts/dotnet/test/Tear.Host.Tests/WireTests.cs` does for .NET. Swift has its own protocol tests over the same frames.
 
 ## Next
 

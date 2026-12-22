@@ -130,6 +130,27 @@ tear test --host my-test/build/install/my-test/bin/my-test --plant-bug
 tear test --listen 127.0.0.1:9000              # then start the host with TEAR_SOCKET=127.0.0.1:9000
 ```
 
+### .NET
+
+**Install.** Reference `hosts/dotnet/src/Tear.Host.AspNetCore` from a console project beside your API. The packages aren't on NuGet, so a tear source checkout is required. You need the .NET 10 SDK, or the .NET 8 SDK for a `net8.0` API.
+
+`WebAppHost` runs the API's own `Program` in memory, on a virtual clock, with tear standing in for the services it calls. The test is a `TearTest` in C#:
+
+```csharp
+public override IReadOnlyList<HostSpec> Hosts { get; } =
+    [WebAppHost.For<OrderService>("api", options => options.ServiceUrls["payments"] = "Payments:BaseUrl")];
+```
+
+**Use it.**
+
+```sh
+tear init my-api-tests --kind host --lang dotnet    # scaffold a small API and its test
+cd my-api-tests && dotnet build tear
+tear test --host 'dotnet tear/bin/Debug/net10.0/CounterApi.Tear.dll' --schedule pct
+```
+
+`--schedule` is what makes tear look for races between requests. [ASP.NET Core APIs](web/book/src/content/docs/mbt/aspnetcore.mdx) shows how to test an API you already have, and [`examples/orders-dotnet`](examples/orders-dotnet) is a complete one.
+
 ### iOS and Android
 
 An app inside a simulator, emulator or phone can't be started by tear, and it inherits none of tear's descriptors. Its host **dials in** instead: tear listens on loopback TCP (`--listen 127.0.0.1:<port>`), the app connects and says hello, and the trial runs as it does anywhere else.
@@ -182,7 +203,7 @@ After `bun add -d @anomaly/tear` (or `npm install -D @anomaly/tear`), the same f
 
 ## Documentation
 
-- **[The tear book](web/book/src/content/docs/)** (not hosted yet; read it on GitHub) is the user documentation: choosing a layer, writing tests, deterministic systems, components, hosts, mobile apps (iOS and Android hosts that dial in), fake services, concurrency, failures, runs and replay, the viewer, property-based testing in [TypeScript](pbt/typescript/README.md), [Rust](crates/tear-pbt/README.md) and [Swift](pbt/swift/README.md), guides, and the CLI, host-protocol and Rust API references.
+- **[The tear book](web/book/src/content/docs/)** (not hosted yet; read it on GitHub) is the user documentation: choosing a layer, writing tests, deterministic systems, components, hosts, ASP.NET Core APIs, mobile apps (iOS and Android hosts that dial in), fake services, concurrency, failures, runs and replay, the viewer, property-based testing in [TypeScript](pbt/typescript/README.md), [Rust](crates/tear-pbt/README.md) and [Swift](pbt/swift/README.md), guides, and the CLI, host-protocol and Rust API references.
 - **[Internal docs](docs/README.md)** for working on tear: the [architecture overview](docs/architecture/overview.md), design history and research in [`docs/architecture/`](docs/architecture/README.md), and plans in [`docs/plans/`](docs/plans/README.md) (what's being built next, what's done, and what's deliberately not planned).
 - **[Principles](PRINCIPLES.md)**, the **[determinism boundary framework](DETERMINISM.md)** (deciding native Rings 0–2 vs. in-host Ring 3), and the **[contributor and agent guide](AGENTS.md)**.
 
