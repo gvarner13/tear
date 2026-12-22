@@ -5,21 +5,22 @@ use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use templates::{
-    kotlin_has_wrapper, scaffold_host_kotlin, scaffold_host_rust, scaffold_host_swift,
-    scaffold_host_ts, scaffold_pbt_rust, scaffold_pbt_swift, scaffold_pbt_ts, scaffold_test,
-    swift_target,
+    kotlin_has_wrapper, scaffold_host_dotnet, scaffold_host_kotlin, scaffold_host_rust,
+    scaffold_host_swift, scaffold_host_ts, scaffold_pbt_rust, scaffold_pbt_swift, scaffold_pbt_ts,
+    scaffold_test, swift_target, DOTNET_HOST_DLL,
 };
 
 const INIT_HELP: &str = "\
 tear init — scaffold a TypeScript test, a language-native tear-pbt setup, or a host process
 
 USAGE:
-  tear init <DIR> [--kind test|pbt|host] [--lang typescript|rust|swift|kotlin] [--tear-path <DIR>]
+  tear init <DIR> [--kind test|pbt|host] [--lang typescript|rust|swift|kotlin|dotnet] [--tear-path <DIR>]
 
 OPTIONS:
   --kind <test|pbt|host>                     Scaffold type (default: test, or pbt when --lang is given)
-  --lang <typescript|rust|swift|kotlin>      Language for pbt or host scaffolds
-                                             (aliases: ts, rs, kt; kotlin is host-only)
+  --lang <typescript|rust|swift|kotlin|dotnet>
+                                             Language for pbt or host scaffolds
+                                             (aliases: ts, rs, kt, csharp, cs; kotlin and dotnet are host-only)
   --tear-path <DIR>                          Path to the tear repository checkout (auto-detected when omitted)
   -h, --help                                 Print human-readable help
 
@@ -31,7 +32,8 @@ EXAMPLES:
   tear init my-ts-host --kind host --lang typescript
   tear init my-rust-host --kind host --lang rust
   tear init my-swift-host --kind host --lang swift
-  tear init my-kotlin-host --kind host --lang kotlin";
+  tear init my-kotlin-host --kind host --lang kotlin
+  tear init my-api-tests --kind host --lang dotnet";
 
 pub fn command(args: &[String]) -> CliResult<Outcome> {
     if args.is_empty() || args.iter().any(|s| matches!(s.as_str(), "-h" | "--help")) {
@@ -108,6 +110,11 @@ pub fn command(args: &[String]) -> CliResult<Outcome> {
                 "tests are written in TypeScript; Kotlin hosts use --kind host --lang kotlin",
             ))
         }
+        (Some("test"), Some("dotnet" | "csharp" | "cs")) => {
+            return Err(CliError::new(
+                "--kind test is a TypeScript test; .NET hosts, with their tests in C#, use --kind host --lang dotnet",
+            ))
+        }
         (Some("test"), Some(l)) => {
             return Err(CliError::new(format!(
                 "tests are written in TypeScript (got --lang {l:?}); use --kind pbt or --kind host for {l}"
@@ -128,12 +135,19 @@ pub fn command(args: &[String]) -> CliResult<Outcome> {
         }
     };
 
-    // Kotlin is a host language only: --lang kotlin without --kind would otherwise resolve to
-    // pbt and fail with a message implying a Kotlin PBT scaffold exists.
-    if resolved_kind == "pbt" && kind.is_none() && matches!(lang, Some("kotlin" | "kt")) {
-        return Err(CliError::new(
-            "--lang kotlin is only for host scaffolds; pass --kind host",
-        ));
+    // Kotlin and .NET are host languages only: their --lang without --kind would otherwise resolve
+    // to pbt and fail with a message implying a PBT scaffold exists.
+    if resolved_kind == "pbt" && kind.is_none() {
+        let host_only = match lang {
+            Some("kotlin" | "kt") => Some("kotlin"),
+            Some("dotnet" | "csharp" | "cs") => Some("dotnet"),
+            _ => None,
+        };
+        if let Some(host_only) = host_only {
+            return Err(CliError::new(format!(
+                "--lang {host_only} is only for host scaffolds; pass --kind host"
+            )));
+        }
     }
 
     let repo_root = match tear_path_arg {
@@ -183,7 +197,7 @@ pub fn command(args: &[String]) -> CliResult<Outcome> {
             }
             other => {
                 return Err(CliError::new(format!(
-                    "unknown --lang {other:?}; expected 'typescript', 'rust', or 'swift' (pbt has no kotlin scaffold)"
+                    "unknown --lang {other:?}; expected 'typescript', 'rust', or 'swift' (pbt has no kotlin or dotnet scaffold)"
                 )))
             }
         },
@@ -257,9 +271,25 @@ pub fn command(args: &[String]) -> CliResult<Outcome> {
                         ),
                     )
                 }
+                "dotnet" | "csharp" | "cs" => {
+                    let root = find_repo("hosts/dotnet")?.ok_or_else(|| {
+                        CliError::new(
+                            "could not locate the tear repository checkout; pass --tear-path <DIR>",
+                        )
+                    })?;
+                    fs::create_dir_all(&dest).map_err(err)?;
+                    scaffold_host_dotnet(&dest, &name, root)?;
+                    (
+                        "dotnet",
+                        format!(
+                            "cd {} && dotnet build tear && tear test --host 'dotnet {DOTNET_HOST_DLL}'",
+                            dest.display()
+                        ),
+                    )
+                }
                 other => {
                     return Err(CliError::new(format!(
-                        "unknown --lang {other:?}; expected 'typescript', 'rust', 'swift', or 'kotlin' for --kind host"
+                        "unknown --lang {other:?}; expected 'typescript', 'rust', 'swift', 'kotlin', or 'dotnet' for --kind host"
                     )))
                 }
             }
