@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Tear.Host.Tests" />
+    <InternalsVisibleTo Include="Tear.Host.AspNetCore.Tests" />
   </ItemGroup>
 </Project>
